@@ -1,8 +1,8 @@
 # ChatGPT – Bring Back Chat Mode
 
-Choose **Chat Thinking** or **Chat Pro** again in the ChatGPT web model picker. Keep your reasoning effort across chats and check the model ID on each reply.
+Choose **Chat Thinking** or **Chat Pro** again in the ChatGPT web model picker. Keep your reasoning effort and check each reply’s model ID in regular chats and in new or existing project chats.
 
-[Greasy Fork](https://greasyfork.org/en/scripts/613060) · [Install v0.6.0 from GitHub](https://raw.githubusercontent.com/FrankFu916/chatgpt-bring-back-chat/v0.6.0/Sol-Retry.user.js) · [MIT](LICENSE)
+[Greasy Fork](https://greasyfork.org/en/scripts/613060) · [Install v0.6.1 from GitHub](https://raw.githubusercontent.com/FrankFu916/chatgpt-bring-back-chat/v0.6.1/Sol-Retry.user.js) · [MIT](LICENSE)
 
 Install one copy with Tampermonkey and refresh ChatGPT. The GitHub version requires manual updates.
 
@@ -16,9 +16,9 @@ Model and language preferences are shared across tabs and accounts in the same b
 
 ## ChatGPT 找回 Chat 模式
 
-在 ChatGPT 网页版的模型菜单里重新选择 **Chat Thinking** 或 **Chat Pro**，保留推理档位，查看每条回复的模型编号。
+在 ChatGPT 网页版的模型菜单里重新选择 **Chat Thinking** 或 **Chat Pro**，保留推理档位，查看每条回复的模型编号。支持普通聊天和项目中的新旧会话。
 
-[Greasy Fork 中文页](https://greasyfork.org/zh-CN/scripts/613060) · [从 GitHub 安装 v0.6.0](https://raw.githubusercontent.com/FrankFu916/chatgpt-bring-back-chat/v0.6.0/Sol-Retry.user.js) · [MIT 许可](LICENSE)
+[Greasy Fork 中文页](https://greasyfork.org/zh-CN/scripts/613060) · [从 GitHub 安装 v0.6.1](https://raw.githubusercontent.com/FrankFu916/chatgpt-bring-back-chat/v0.6.1/Sol-Retry.user.js) · [MIT 许可](LICENSE)
 
 用篡改猴任选一个来源安装，刷新 ChatGPT。请只启用一个版本。GitHub 版需手动更新。
 

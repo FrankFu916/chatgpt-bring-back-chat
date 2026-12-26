@@ -4,7 +4,7 @@
 // @name:zh-CN   ChatGPT 找回 Chat 模式
 // @name:zh-TW   ChatGPT 找回 Chat 模式
 // @namespace    local.sol.retry
-// @version      0.6.0
+// @version      0.6.1
 // @description  在 ChatGPT 网页版重新选择 Chat Thinking 或 Chat Pro，保留推理档位，查看每条回复的模型编号。
 // @description:en Choose Chat Thinking or Chat Pro again in ChatGPT. Keep your reasoning effort and check the model ID on each reply.
 // @license      MIT
@@ -92,6 +92,23 @@ SOFTWARE.
     if(!e.key||e.key===langKey)refreshLanguage(preference());
   });
   window.addEventListener('pageshow',e=>{if(e.persisted)refreshLanguage(preference())});
+
+  // Project URLs can include a human-readable slug after the project ID.
+  // Keep the project ID and the conversation ID separate, including on first send.
+  function chatRoute(pathname=location.pathname){
+    if(pathname==='/')return {};
+    const chat=pathname.match(/^\/c\/([a-f0-9-]+)\/?$/i);
+    if(chat)return {cid:chat[1]};
+    const project=pathname.match(/^\/g\/(g-p-[a-z0-9]+)(?:-[^/]+)?\/(?:project|c\/([a-f0-9-]+))\/?$/i);
+    if(project)return {project:project[1],cid:project[2]};
+    return null;
+  }
+  const allowed=()=>chatRoute()!==null;
+  const current=()=>chatRoute()?.cid;
+  function onNavigation(update){
+    window.addEventListener('popstate',update);
+    window.navigation?.addEventListener('currententrychange',update);
+  }
 ;(() => {
   'use strict';
   // Only keep routing fields in memory. No transcript, cookies or request headers.
@@ -112,8 +129,6 @@ SOFTWARE.
     map.set(k,v);
     if(map.size>limit)map.delete(map.keys().next().value);
   };
-  const ordinary=()=>/^\/(?:c\/[a-f0-9-]+\/?)?$/i.test(location.pathname);
-  const current=()=>location.pathname.split('/')[2];
   function message(m,t,cid){
     if(!valid(m?.id)||m.author?.role!=='assistant')return;
     const md=m.metadata||{};
@@ -200,7 +215,7 @@ SOFTWARE.
   window.fetch=function(input,init){
     let copy;
     try{
-      if(input instanceof Request && init?.body==null && input.method==='POST' && ordinary()){
+      if(input instanceof Request && init?.body==null && input.method==='POST' && allowed()){
         const target=new URL(input.url);
         if(target.origin===location.origin && /^\/backend-api\/(?:f\/)?conversation\/?$/.test(target.pathname))copy=input.clone();
       }
@@ -208,7 +223,7 @@ SOFTWARE.
     const result=fetchPage.call(this,input,init);
     try{
       const u=new URL(input instanceof Request?input.url:input,location.href);
-      if(u.origin!==location.origin || !ordinary())return result;
+      if(u.origin!==location.origin || !allowed())return result;
       const method=(init?.method||input?.method||'GET').toUpperCase();
       const match=u.pathname.match(/^\/backend-api\/(?:f\/)?conversations?\/([a-f0-9-]{16,})(?:\/messages)?\/?$/i);
       if(match && method==='GET'){
@@ -232,7 +247,7 @@ SOFTWARE.
   };
   // Only accept socket events tied to a known turn. Never infer a match by time.
   function socketData(e){
-    if(!pending.size||!ordinary()||typeof e.data!=='string'||e.data.length>2097152)return;
+    if(!pending.size||!allowed()||typeof e.data!=='string'||e.data.length>2097152)return;
     const cid=current();
     if(!cid)return;
     for(const t of pending){
@@ -375,7 +390,7 @@ SOFTWARE.
     queued=false;css();
     if(!document.body)return;
     const keep=new Set();
-    if(ordinary())for(const more of document.querySelectorAll('button[aria-label="更多操作"],button[aria-label="More actions" i],button[aria-label="More options" i],button[aria-label="更多動作"],button[aria-label="更多選項"]')){
+    if(allowed())for(const more of document.querySelectorAll('button[aria-label="更多操作"],button[aria-label="More actions" i],button[aria-label="More options" i],button[aria-label="更多動作"],button[aria-label="更多選項"]')){
       const turn=more.closest('[data-turn-key],article[data-testid^="conversation-turn"],[data-testid^="conversation-turn-"]');
       if(!turn)continue;
       const body=turn.querySelector('[data-turn-response="answer"] [data-response-body]')||
@@ -405,7 +420,7 @@ SOFTWARE.
   }
   function queue(){if(!queued){queued=true;requestAnimationFrame(sync)}}
   new MutationObserver(queue).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-response-body','data-message-id','data-dil-message-id','data-turn-key']});
-  window.addEventListener('popstate',queue);
+  onNavigation(queue);
   queue();
 })();
 (() => {
@@ -420,7 +435,6 @@ SOFTWARE.
   const modeLabel=value=>modes[value][0]();
   const key='local.sol.chat.choice.v3';
   const path=()=>location.pathname;
-  const allowed=()=>/^\/(?:c\/[a-f0-9-]+\/?)?$/i.test(path());
   let mode='',once,toast,style;
   function read(){
     try{const value=localStorage.getItem(key);mode=Object.hasOwn(modes,value)?value:''}catch{}
@@ -481,16 +495,16 @@ SOFTWARE.
     try{url=new URL(input instanceof Request?input.url:input,location.href)}catch{return pass()}
     if(url.origin!==location.origin || !/^\/backend-api\/(?:f\/)?conversation\/?$/.test(url.pathname) ||
       (init?.method||input?.method||'GET').toUpperCase()!=='POST')return pass();
-    const here=path(),temp=once;
+    const here=path(),route=chatRoute(here),temp=once;
     clearOnce();
     function forward(raw){
       let body;
       try{body=JSON.parse(raw)}catch{}
-      const id=here.split('/')[2];
-      const same=id?body?.conversation_id===id:!body?.conversation_id;
+      const sameChat=route.cid?body?.conversation_id===route.cid:!body?.conversation_id;
+      const sameProject=!route.project||!body?.gizmo_id||body.gizmo_id===route.project;
       const variant=body?.action==='variant';
       const kind=variant || body?.action==='next' && Array.isArray(body.messages) && body.messages.some(m=>m?.author?.role==='user');
-      if(!same || !kind || here!==path() || typeof body?.model!=='string'){
+      if(!sameChat || !sameProject || !kind || here!==path() || typeof body?.model!=='string'){
         note(tr('未匹配，使用网页原请求','No match. Using the original request.'));return pass();
       }
       const value=variant && temp && temp.path===here && Date.now()<=temp.until ? temp.value : mode;
@@ -579,7 +593,10 @@ SOFTWARE.
   });
   function scan(){
     render();
-    if(!allowed())return;
+    if(!allowed()){
+      for(const group of document.querySelectorAll('[data-sol-retry]'))group.remove();
+      return;
+    }
     for(const menu of document.querySelectorAll('[role=menu]')){
       if(menu.querySelector('[data-sol-retry]') || menu.dataset.state==='closed')continue;
       const items=[...menu.querySelectorAll('[role=menuitem]')];
@@ -609,9 +626,11 @@ SOFTWARE.
     }
   }
   let queued=false;
-  new MutationObserver(()=>{
+  function queueScan(){
     if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;scan()})}
-  }).observe(document,{subtree:true,childList:true});
+  }
+  onNavigation(queueScan);
+  new MutationObserver(queueScan).observe(document,{subtree:true,childList:true});
   scan();
 })();
 })();

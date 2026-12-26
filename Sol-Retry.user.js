@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         ChatGPT · Chat Thinking / Pro
+// @name:en      ChatGPT – Bring Back Chat Mode
+// @name:zh-CN   ChatGPT 找回 Chat 模式
+// @name:zh-TW   ChatGPT 找回 Chat 模式
 // @namespace    local.sol.retry
-// @version      0.5.3
-// @description  记住你在 ChatGPT 网页版选择的模型和推理档位，按选择修改请求。点击回复下方的模型编号，对比请求与回传值。
-// @description:en Keep your ChatGPT Thinking or Pro selection and effort level across chats. Click a reply’s model ID to compare requested and returned values.
+// @version      0.6.0
+// @description  在 ChatGPT 网页版重新选择 Chat Thinking 或 Chat Pro，保留推理档位，查看每条回复的模型编号。
+// @description:en Choose Chat Thinking or Chat Pro again in ChatGPT. Keep your reasoning effort and check the model ID on each reply.
 // @license      MIT
-// @homepageURL  https://github.com/FrankFu916/sol-chat-picker
+// @homepageURL  https://github.com/FrankFu916/chatgpt-bring-back-chat
 // @match        https://chatgpt.com/*
 // @run-at       document-start
 // @sandbox      raw
@@ -37,6 +40,58 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
+;(() => {
+  'use strict';
+  const langKey='local.sol.chat.language.v1';
+  const changes=new Set();
+  const supported=value=>/^(zh|en)$/i.test(value||'');
+  const base=value=>String(value||'').trim().toLowerCase().split(/[-_]/)[0];
+  function preference(){
+    try{
+      const saved=localStorage.getItem(langKey);
+      if(saved==='zh'||saved==='en')return saved;
+    }catch{}
+    return 'auto';
+  }
+  let choice=preference();
+  function detect(){
+    if(choice!=='auto')return choice;
+    const site=base(document.documentElement?.lang);
+    if(supported(site))return site;
+    return [navigator.language,...(navigator.languages||[])].map(base).find(supported)||'en';
+  }
+  let lang=detect();
+  const tr=(zh,en)=>lang==='zh'?zh:en;
+  function refreshLanguage(next=choice){
+    const previous=choice;
+    choice=next;
+    const detected=detect();
+    if(detected===lang && previous===choice)return;
+    lang=detected;
+    for(const refresh of changes)refresh();
+  }
+  function setLanguage(value){
+    refreshLanguage(value);
+    try{
+      if(value==='auto')localStorage.removeItem(langKey);
+      else localStorage.setItem(langKey,value);
+      return true;
+    }catch{return false}
+  }
+  // The page can set lang after document-start or change it in place.
+  function watchLanguage(){
+    if(!document.documentElement)return;
+    new MutationObserver(()=>refreshLanguage()).observe(document.documentElement,
+      {attributes:true,attributeFilter:['lang']});
+    refreshLanguage();
+  }
+  if(document.documentElement)watchLanguage();
+  else document.addEventListener('DOMContentLoaded',watchLanguage,{once:true});
+  window.addEventListener('languagechange',()=>refreshLanguage());
+  window.addEventListener('storage',e=>{
+    if(!e.key||e.key===langKey)refreshLanguage(preference());
+  });
+  window.addEventListener('pageshow',e=>{if(e.persisted)refreshLanguage(preference())});
 ;(() => {
   'use strict';
   // Only keep routing fields in memory. No transcript, cookies or request headers.
@@ -208,25 +263,25 @@ SOFTWARE.
       return ws;
     }});
   }
-  const missing='未记录';
+  changes.add(queue);
   function describe(r){
     const t=r?.turn, a={...r?.saved,...r?.meta}, s=t?.server||{}, q=t?.req||{};
     const model=a.resolved_model_slug||s.model_slug||a.model_slug;
     const source=a.resolved_model_slug?'resolved_model_slug':s.model_slug?'server_ste_metadata.model_slug':a.model_slug?'assistant.metadata.model_slug':'';
     const effort=a.thinking_effort??s.thinking_effort??a.reasoning_effort??s.reasoning_effort;
     const asked=q.thinking_effort||q.reasoning_effort;
-    const compare=(left,right)=>!left||!right?'无法比较':left===right?'一致':'不同';
-    const label=model||(q.model?'请求 · '+q.model:'未记录');
+    const compare=(left,right)=>!left||!right?tr('无法比较','Unavailable'):left===right?tr('一致','Match'):tr('不同','Different');
+    const label=model||(q.model?tr('请求 · ','Requested · ')+q.model:tr('未记录','Not recorded'));
     const conflict=new Set([a.resolved_model_slug,s.model_slug,a.model_slug].filter(Boolean)).size>1;
-    const state=conflict?'响应字段有差异':compare(q.model,model);
+    const state=conflict?tr('响应字段有差异','Response fields differ'):compare(q.model,model);
     const env=['product_experience','requested_model_experience','harness','runtime_source','did_auto_switch_to_reasoning','chat_work_merge_enabled'];
     const rows=[
-      ['来源',t?'实时监测':r?'历史消息':'未取得消息元数据'],
-      ['模型对比',state],['强度对比',compare(asked,effort)],
-      ['请求'],['model',q.model],['effort',asked],['action',q.action],
-      ['响应'],['模型编号',model],['effort',effort],['编号来源',source||undefined],
+      [tr('来源','Source'),t?tr('实时监测','Live'):r?tr('历史消息','History'):tr('未取得消息元数据','No message metadata')],
+      [tr('模型对比','Model comparison'),state],[tr('强度对比','Effort comparison'),compare(asked,effort)],
+      [tr('请求','Request')],['model',q.model],['effort',asked],['action',q.action],
+      [tr('响应','Response')],[tr('模型编号','Model ID'),model],['effort',effort],[tr('编号来源','ID source'),source||undefined],
       ...env.map(k=>[k,Object.hasOwn(s,k)?s[k]:a[k]]),
-      ['原始模型字段'],['resolved_model_slug',a.resolved_model_slug],
+      [tr('原始模型字段','Raw model fields')],['resolved_model_slug',a.resolved_model_slug],
       ['server_ste_metadata.model_slug',s.model_slug],['assistant.metadata.model_slug',a.model_slug]
     ];
     return {label,state,rows};
@@ -274,24 +329,27 @@ SOFTWARE.
     const json=JSON.stringify(info.rows);
     if(lastRender===json)return;
     lastRender=json;
+    panel.lang=lang;
+    panel.setAttribute('aria-label',tr('模型详情','Model details'));
+    const expanded=panel.querySelector('details')?.open;
     const scroll=panel.scrollTop;
-    const head=el('div','模型详情'),x=el('button','×');
-    head.className='sol-head';x.type='button';x.setAttribute('aria-label','关闭模型详情');x.onclick=close;head.append(x);
+    const head=el('div',tr('模型详情','Model details')),x=el('button','×');
+    head.className='sol-head';x.type='button';x.setAttribute('aria-label',tr('关闭模型详情','Close model details'));x.onclick=close;head.append(x);
     panel.replaceChildren(head);
     let dest=panel;
     for(const row of info.rows){
-      if(row[0]==='原始模型字段'){
+      if(row[0]===tr('原始模型字段','Raw model fields')){
         dest=el('details');dest.style.cssText='margin-top:7px;font-size:12px';
         const summary=el('summary',row[0]);summary.style.cursor='pointer';
-        dest.append(summary);dest.ontoggle=position;panel.append(dest);continue;
+        dest.append(summary);dest.open=!!expanded;dest.ontoggle=position;panel.append(dest);continue;
       }
       if(row.length===1){panel.append(el('h4',row[0]));continue}
-      const [k,v]=row,section=el('section'),value=el('b',v===undefined?missing:String(v));
-      if(v===undefined||v===null||v==='无法比较')value.className='muted';
-      if(v==='不同'||v==='响应字段有差异')value.className='diff';
+      const [k,v]=row,section=el('section'),value=el('b',v===undefined?tr('未记录','Not recorded'):String(v));
+      if(v===undefined||v===null||v===tr('无法比较','Unavailable'))value.className='muted';
+      if(v===tr('不同','Different')||v===tr('响应字段有差异','Response fields differ'))value.className='diff';
       section.append(el('span',k),value);dest.append(section);
     }
-    const foot=el('div','只比较可见字段。未记录的请求不参与判断，编号一致也不能验证底层权重。');
+    const foot=el('div',tr('只比较可见字段。未记录的请求不参与判断，编号一致也不能验证底层权重。','Only available fields are compared. Matching IDs cannot verify the underlying model weights.'));
     foot.className='sol-foot';panel.append(foot);
     position();
     if(panel)panel.scrollTop=scroll;
@@ -301,7 +359,7 @@ SOFTWARE.
     const b=e.currentTarget;
     if(anchor===b){close();return}
     close();anchor=b;anchor.setAttribute('aria-expanded','true');
-    panel=el('div');panel.dataset.solPop='';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','模型详情');
+    panel=el('div');panel.dataset.solPop='';panel.setAttribute('role','dialog');panel.setAttribute('aria-label',tr('模型详情','Model details'));
     document.body.append(panel);show(describe(record(b.dataset.solSlug)));
   }
   document.addEventListener('pointerdown',e=>{if(panel&&!panel.contains(e.target)&&!anchor.contains(e.target))close()},true);
@@ -317,7 +375,7 @@ SOFTWARE.
     queued=false;css();
     if(!document.body)return;
     const keep=new Set();
-    if(ordinary())for(const more of document.querySelectorAll('button[aria-label="更多操作"],button[aria-label="More actions"],button[aria-label="更多選項"]')){
+    if(ordinary())for(const more of document.querySelectorAll('button[aria-label="更多操作"],button[aria-label="More actions" i],button[aria-label="More options" i],button[aria-label="更多動作"],button[aria-label="更多選項"]')){
       const turn=more.closest('[data-turn-key],article[data-testid^="conversation-turn"],[data-testid^="conversation-turn-"]');
       if(!turn)continue;
       const body=turn.querySelector('[data-turn-response="answer"] [data-response-body]')||
@@ -337,8 +395,8 @@ SOFTWARE.
       const info=describe(record(id));
       if(b.textContent!==info.label){
         b.textContent=info.label;
-        b.title='查看模型详情';
       }
+      b.title=tr('查看模型详情','View model details');
       if(b===anchor)show(info);
       keep.add(b);
     }
@@ -354,11 +412,12 @@ SOFTWARE.
   'use strict';
   const original=window.fetch;
   const modes={
-    mid:['6.2 Thinking · 中','gpt-6-2-thinking','standard'],
-    high:['6.2 Thinking · 高','gpt-6-2-thinking','extended'],
-    max:['6.2 Thinking · 极高','gpt-6-2-thinking','xhigh'],
-    pro:['6 Pro','gpt-6-pro']
+    mid:[()=>'6.2 Thinking · '+tr('中','Medium'),'gpt-6-2-thinking','standard'],
+    high:[()=>'6.2 Thinking · '+tr('高','High'),'gpt-6-2-thinking','extended'],
+    max:[()=>'6.2 Thinking · '+tr('极高','Extra High'),'gpt-6-2-thinking','xhigh'],
+    pro:[()=>'6 Pro','gpt-6-pro']
   };
+  const modeLabel=value=>modes[value][0]();
   const key='local.sol.chat.choice.v3';
   const path=()=>location.pathname;
   const allowed=()=>/^\/(?:c\/[a-f0-9-]+\/?)?$/i.test(path());
@@ -370,7 +429,7 @@ SOFTWARE.
   function note(s){
     toast?.remove();
     const el=toast=document.createElement('div');
-    el.setAttribute('role','status');
+    el.lang=lang;el.setAttribute('role','status');
     el.style.cssText='position:fixed;top:68px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#183736;color:white;padding:11px 16px;border-radius:14px;max-width:85vw;font:14px/1.6 system-ui;pointer-events:none';
     el.textContent=s;
     document.body.append(el);
@@ -379,19 +438,19 @@ SOFTWARE.
   function setMode(value){
     mode=value;
     try{if(value)localStorage.setItem(key,value);else localStorage.removeItem(key)}
-    catch{note('浏览器未允许保存，选择只在本页生效')}
+    catch{note(tr('浏览器未允许保存，选择只在本页生效','Storage unavailable. Your selection applies only to this page.'))}
     render();
   }
   function clearOnce(){clearTimeout(once?.timer);once=null}
   function select(value,retry){
     clearOnce();
     if(retry){
-      once={value,path:path(),until:Date.now()+8000,timer:setTimeout(()=>{clearOnce();note('未匹配重试，请检查回复')},8000)};
+      once={value,path:path(),until:Date.now()+8000,timer:setTimeout(()=>{clearOnce();note(tr('未匹配重试，请检查回复','No matching retry detected. Check the reply.'))},8000)};
       retry.click();
     }else{
       setMode(value);
       document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
-      note(value?'已保持 Chat '+modes[value][0]:'已恢复网页选择');
+      note(value?tr('已保持 Chat ','Saved selection · Chat ')+modeLabel(value):tr('已恢复网页选择','Restored native model selection'));
     }
   }
   for(const event of ['pagehide','popstate'])window.addEventListener(event,clearOnce);
@@ -403,15 +462,15 @@ SOFTWARE.
     if(!el||el.closest('[data-sol-retry]'))return;
     const menu=el.closest('[role=menu]');
     if(!menu)return;
-    const inPicker=menu.querySelector('[data-sol-picker]') || /旧版模型|Older models/i.test(menu.getAttribute('aria-label')||'') ||
+    const inPicker=menu.querySelector('[data-sol-picker]') || /旧版模型|舊版模型|Older models|Legacy models/i.test(menu.getAttribute('aria-label')||'') ||
       document.querySelector('[role=menu] [data-sol-picker]') && /^GPT-/i.test(el.textContent.trim());
     if(!inPicker)return;
     const slider=el.matches('[role=slider]')||el.querySelector('[role=slider]');
     if(el.matches('[aria-disabled=true],[disabled]'))return;
     if(e.type==='keydown' && !(slider?/^(ArrowLeft|ArrowRight|Home|End|ArrowUp|ArrowDown)$/:/^(Enter| )$/).test(e.key))return;
     if(e.type==='pointerdown'&&!slider)return;
-    if(slider||el.matches('[role=menuitemradio]')||/重置为默认|Reset to default/i.test(el.getAttribute('aria-label')||el.textContent)){
-      setMode('');note('已切回网页原生模型');
+    if(slider||el.matches('[role=menuitemradio]')||/重置为默认|重設為預設|Reset to default/i.test(el.getAttribute('aria-label')||el.textContent)){
+      setMode('');note(tr('已切回网页原生模型','Switched to the native model'));
     }
   }
   for(const event of ['pointerdown','click','keydown'])document.addEventListener(event,native,true);
@@ -432,15 +491,15 @@ SOFTWARE.
       const variant=body?.action==='variant';
       const kind=variant || body?.action==='next' && Array.isArray(body.messages) && body.messages.some(m=>m?.author?.role==='user');
       if(!same || !kind || here!==path() || typeof body?.model!=='string'){
-        note('未匹配，使用网页原请求');return pass();
+        note(tr('未匹配，使用网页原请求','No match. Using the original request.'));return pass();
       }
       const value=variant && temp && temp.path===here && Date.now()<=temp.until ? temp.value : mode;
       if(!value)return pass();
-      const [label,model,effort]=modes[value];
+      const [,model,effort]=modes[value];
       body.model=model;
       if(effort)body.thinking_effort=effort;else delete body.thinking_effort;
       return original.call(this,input,{...init,body:JSON.stringify(body)}).then(r=>{
-        if(!r.ok)note('Chat '+label+' 请求返回 '+r.status+'，未自动重发');
+        if(!r.ok)note('Chat '+modeLabel(value)+tr(' 请求返回 ',' returned HTTP ')+r.status+tr('，未自动重发','. No automatic retry.'));
         return r;
       });
     }
@@ -459,13 +518,65 @@ SOFTWARE.
       style.textContent='button[data-sol-label]>*{display:none!important}button[data-sol-label]{font-size:0!important;width:auto!important;max-width:none!important;color:#0d8973!important}button[data-sol-label]::before{content:attr(data-sol-label);font:600 13px system-ui;white-space:nowrap;color:light-dark(#096954,#65e4c2)} [data-sol-choice][aria-pressed=true]{color:light-dark(#096954,#65e4c2)!important;background:#12856814!important;font-weight:600!important} [data-sol-retry] button:hover,[data-sol-retry] button:focus-visible{background:#8882!important}';
       document.head.append(style);
     }
-    const label=allowed()&&mode?'Chat '+modes[mode][0]+' ▾':'';
-    for(const el of document.querySelectorAll('button[aria-label="选择 ChatGPT 模型"],button[aria-label="Choose ChatGPT model"],button[aria-label="Select ChatGPT model"],button[data-sol-label]')){
+    const label=allowed()&&mode?'Chat '+modeLabel(mode)+' ▾':'';
+    for(const el of document.querySelectorAll('button[aria-label="选择 ChatGPT 模型"],button[aria-label="選擇 ChatGPT 模型"],button[aria-label="Choose ChatGPT model" i],button[aria-label="Select ChatGPT model" i],button[aria-label="Model selector" i],button[data-sol-label]')){
       if(label){if(el.dataset.solLabel!==label)el.dataset.solLabel=label}
       else delete el.dataset.solLabel;
     }
     for(const b of document.querySelectorAll('[data-sol-choice]'))b.setAttribute('aria-pressed',String(b.dataset.solChoice===mode));
   }
+  function languageRow(){
+    const row=document.createElement('div');
+    row.className='sol-language';
+    row.setAttribute('role','group');
+    row.style.cssText='display:flex;gap:2px;align-items:center;border-top:1px solid #8883;margin-top:4px;padding:6px 2px 1px;font:12px system-ui';
+    const label=document.createElement('span');
+    label.style.cssText='margin:0 auto 0 6px;color:var(--app-color-text-secondary,inherit)';
+    row.append(label);
+    for(const value of ['auto','zh','en']){
+      const b=document.createElement('button');
+      b.type='button';b.dataset.solLanguage=value;
+      b.style.cssText='padding:5px 7px;font:inherit;color:inherit;border:0;border-radius:7px;cursor:pointer;white-space:nowrap';
+      b.onpointerdown=e=>e.stopPropagation();
+      b.onclick=e=>{
+        e.preventDefault();e.stopPropagation();
+        if(!e.isTrusted||!allowed()||!b.isConnected)return;
+        if(!setLanguage(value))note(tr('无法保存，语言选择只在本页生效','Language setting applies only to this page. Storage is unavailable.'));
+      };
+      row.append(b);
+    }
+    return row;
+  }
+  function localize(group){
+    const picker=group.hasAttribute('data-sol-picker');
+    group.lang=lang;
+    for(const b of group.querySelectorAll('[data-sol-mode]')){
+      const value=b.dataset.solMode;
+      b.textContent=value?(picker?'Chat ':tr('重试 · Chat ','Retry · Chat '))+modeLabel(value)
+        :tr('使用网页原生模型','Use native model');
+      b.title=value?modes[value][1]+(picker?tr(' · 持续生效',' · Until changed'):tr(' · 仅本次',' · This retry only'))
+        :tr('取消保持','Restore the website’s model selection');
+    }
+    const row=group.querySelector('.sol-language');
+    if(!row)return;
+    row.firstElementChild.textContent=tr('语言','Language');
+    row.setAttribute('aria-label',tr('脚本语言','Script language'));
+    for(const b of row.querySelectorAll('[data-sol-language]')){
+      const value=b.dataset.solLanguage;
+      const auto=value==='auto';
+      b.lang=auto?lang:value;
+      b.textContent=auto?tr('自动','Auto'):value==='zh'?'中文':'English';
+      b.title=auto?tr('优先跟随 ChatGPT，其次使用浏览器语言','Follow ChatGPT, then the browser language'):b.textContent;
+      b.setAttribute('aria-pressed',String(choice===value));
+      b.style.background=choice===value?'#12856822':'transparent';
+      b.style.fontWeight=choice===value?'600':'400';
+    }
+  }
+  changes.add(()=>{
+    toast?.remove();
+    for(const group of document.querySelectorAll('[data-sol-retry]'))localize(group);
+    render();
+  });
   function scan(){
     render();
     if(!allowed())return;
@@ -473,27 +584,27 @@ SOFTWARE.
       if(menu.querySelector('[data-sol-retry]') || menu.dataset.state==='closed')continue;
       const items=[...menu.querySelectorAll('[role=menuitem]')];
       const picker=menu.querySelector('[role=slider]') && /Sol|Astra|Luna|Terra/.test(menu.textContent);
-      const retry=items.find(i=>/^(重试|重新生成|Retry|Try again|Regenerate)$/i.test(i.textContent.trim()));
+      const retry=items.find(i=>/^(重试|重試|重新生成|Retry|Try again|Regenerate|Regenerate response)$/i.test(i.textContent.trim()));
       if(!picker && (!retry || retry.matches('[aria-disabled=true],[aria-haspopup=menu],[disabled]') ||
-        !items.some(i=>/创建分支|Branch in new chat/i.test(i.textContent))))continue;
+        !items.some(i=>/创建分支|建立分支|Branch in (?:a )?new chat/i.test(i.textContent))))continue;
       const group=document.createElement('div');
       group.dataset.solRetry='1';
       if(picker)group.dataset.solPicker='1';
       group.style.cssText='padding:4px;border-top:1px solid #8884;position:relative;z-index:2';
       for(const value of (picker?[...Object.keys(modes),'']:Object.keys(modes))){
-        const [label,model]=modes[value]||['使用网页原生模型','取消保持'];
         const b=document.createElement('button');
         b.type='button';
-        b.textContent=value?(picker?'Chat ':'重试 · Chat ')+label:label;
+        b.dataset.solMode=value;
         if(picker){b.dataset.solChoice=value;b.setAttribute('aria-pressed',String(value===mode))}
-        b.title=model+(picker?' · 持续生效':' · 仅本次');
         b.style.cssText='display:block;width:100%;padding:7px 10px;color:inherit;background:transparent;text-align:left;border:0;border-radius:10px;cursor:pointer;font:14px system-ui';
         b.onclick=e=>{
           e.preventDefault();e.stopPropagation();
-          if(e.isTrusted && allowed() && b.isConnected)select(value,retry);
+          if(e.isTrusted && allowed() && b.isConnected)select(value,picker?null:retry);
         };
         group.append(b);
       }
+      if(picker)group.append(languageRow());
+      localize(group);
       if(picker)menu.append(group);else retry.after(group);
     }
   }
@@ -502,4 +613,5 @@ SOFTWARE.
     if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;scan()})}
   }).observe(document,{subtree:true,childList:true});
   scan();
+})();
 })();

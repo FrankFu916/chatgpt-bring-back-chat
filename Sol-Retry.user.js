@@ -1,8 +1,11 @@
 // ==UserScript==
 // @name         ChatGPT · Chat Thinking / Pro
 // @namespace    local.sol.retry
-// @version      0.4.0
-// @description  保持 Chat 模型及强度，手动选择原生模型可退出。重试菜单只影响单次。
+// @version      0.5.3
+// @description  记住你在 ChatGPT 网页版选择的模型和推理档位，按选择修改请求。点击回复下方的模型编号，对比请求与回传值。
+// @description:en Keep your ChatGPT Thinking or Pro selection and effort level across chats. Click a reply’s model ID to compare requested and returned values.
+// @license      MIT
+// @homepageURL  https://github.com/FrankFu916/sol-chat-picker
 // @match        https://chatgpt.com/*
 // @run-at       document-start
 // @sandbox      raw
@@ -11,6 +14,342 @@
 // @updateURL    none
 // @downloadURL  none
 // ==/UserScript==
+/*
+MIT License
+
+Copyright (c) 2026 Sol Chat Picker contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+;(() => {
+  'use strict';
+  // Only keep routing fields in memory. No transcript, cookies or request headers.
+  const fetchPage=window.fetch, messages=new Map(), pending=new Set();
+  const fields=['model_slug','resolved_model_slug','thinking_effort','reasoning_effort',
+    'product_experience','requested_model_experience','harness','runtime_source',
+    'did_auto_switch_to_reasoning','chat_work_merge_enabled'];
+  const valid=x=>typeof x==='string' && /^[\w.:-]{1,130}$/.test(x);
+  const pick=(target,src,keys=fields)=>{
+    if(!src)return;
+    for(const k of keys){
+      const v=src[k];
+      if(valid(v)||typeof v==='boolean'||v===null)target[k]=v;
+    }
+  };
+  const seen=(map,k,v,limit=2500)=>{
+    if(!valid(k))return;
+    map.set(k,v);
+    if(map.size>limit)map.delete(map.keys().next().value);
+  };
+  const ordinary=()=>/^\/(?:c\/[a-f0-9-]+\/?)?$/i.test(location.pathname);
+  const current=()=>location.pathname.split('/')[2];
+  function message(m,t,cid){
+    if(!valid(m?.id)||m.author?.role!=='assistant')return;
+    const md=m.metadata||{};
+    if(md.is_visually_hidden_from_conversation)return;
+    let r=messages.get(m.id);
+    if(!r){r={id:m.id,meta:{},saved:{}};seen(messages,m.id,r)}
+    if(valid(cid))r.cid=cid;
+    if(t){
+      r.turn=t;
+      t.last=r;
+      seen(t.ids,m.id,true,80);
+      pick(r.meta,md);
+    }else pick(r.saved,md);
+    queue();
+    return r;
+  }
+  function historyData(j,cid){
+    if(j?.conversation_id && j.conversation_id!==cid)return;
+    if(Array.isArray(j?.messages))for(const m of j.messages)message(m.message||m,null,cid);
+    if(j?.mapping)for(const n of Object.values(j.mapping))message(n?.message,null,cid);
+  }
+  function event(x,t){
+    if(!x||typeof x!=='object')return;
+    if(Array.isArray(x)){x.forEach(y=>event(y,t));return}
+    const v=x.v;
+    const cid=x.conversation_id||v?.conversation_id;
+    if(cid && t.cid && cid!==t.cid)return;
+    if(valid(cid))t.cid=cid;
+    const m=x.message||v?.message;
+    if(m?.author){
+      t.last=null;
+      if(valid(m.metadata?.request_id))t.rid=m.metadata.request_id;
+      if(valid(m.metadata?.turn_exchange_id))t.exchange=m.metadata.turn_exchange_id;
+      message(m,t,t.cid);
+    }
+    if(x.type==='server_ste_metadata'||x.server_ste_metadata){
+      const md=x.server_ste_metadata||x.metadata;
+      if(!md)return;
+      if(t.rid&&md.request_id&&md.request_id!==t.rid)return;
+      pick(t.server,md);
+      t.ste=true;
+      if(valid(md.message_id))t.mid=md.message_id;
+      queue();
+    }
+    if(x.type==='message_stream_complete'){t.ended=true;queue()}
+    if(t.last && typeof x.p==='string' && x.p.startsWith('/message/metadata')){
+      if(x.p==='/message/metadata')pick(t.last.meta,v);
+      else{
+        const key=x.p.slice('/message/metadata/'.length);
+        if(fields.includes(key))pick(t.last.meta,{[key]:v});
+      }
+      queue();
+    }
+    if(Array.isArray(v))v.forEach(y=>event(y,t));
+  }
+  function parseLine(line,t){
+    const s=line.replace(/^data:\s*/,'').trim();
+    if(s[0]==='{'||s[0]==='[')try{event(JSON.parse(s),t)}catch{}
+  }
+  async function stream(response,t){
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf='';
+    try{
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        const a=(buf+value).split('\n');buf=a.pop();
+        for(const line of a)parseLine(line,t);
+        if(buf.length>2097152)buf='';
+      }
+      if(buf)parseLine(buf,t);
+    }finally{reader.releaseLock();queue()}
+  }
+  function liveContext(body){
+    const t={req:{},server:{},ids:new Map()};
+    pick(t.req,body,['model','thinking_effort','reasoning_effort','action']);
+    if(valid(body?.conversation_id))t.cid=body.conversation_id;
+    pending.add(t);
+    if(pending.size>8)pending.delete(pending.values().next().value);
+    setTimeout(()=>pending.delete(t),15*60*1000);
+    return t;
+  }
+  // Load history from the page's own responses. Do not issue additional requests.
+  window.fetch=function(input,init){
+    let copy;
+    try{
+      if(input instanceof Request && init?.body==null && input.method==='POST' && ordinary()){
+        const target=new URL(input.url);
+        if(target.origin===location.origin && /^\/backend-api\/(?:f\/)?conversation\/?$/.test(target.pathname))copy=input.clone();
+      }
+    }catch{}
+    const result=fetchPage.call(this,input,init);
+    try{
+      const u=new URL(input instanceof Request?input.url:input,location.href);
+      if(u.origin!==location.origin || !ordinary())return result;
+      const method=(init?.method||input?.method||'GET').toUpperCase();
+      const match=u.pathname.match(/^\/backend-api\/(?:f\/)?conversations?\/([a-f0-9-]{16,})(?:\/messages)?\/?$/i);
+      if(match && method==='GET'){
+        result.then(r=>r.ok?r.clone().json().then(j=>historyData(j,match[1])):null).catch(()=>{});
+      }else if(method==='POST' && /^\/backend-api\/(?:f\/)?conversation\/?$/.test(u.pathname)){
+        let body;
+        if(typeof init?.body==='string')try{body=JSON.parse(init.body)}catch{}
+        const t=liveContext(body);
+        if(copy)copy.json().then(b=>{
+          pick(t.req,b,['model','thinking_effort','reasoning_effort','action']);
+          if(valid(b.conversation_id))t.cid=b.conversation_id;
+          queue();
+        }).catch(()=>{});
+        result.then(r=>{
+          if(!r.ok||!r.body){pending.delete(t);return}
+          if(/event-stream|ndjson/.test(r.headers.get('content-type')||''))return stream(r.clone(),t);
+        }).catch(()=>{});
+      }
+    }catch{}
+    return result;
+  };
+  // Only accept socket events tied to a known turn. Never infer a match by time.
+  function socketData(e){
+    if(!pending.size||!ordinary()||typeof e.data!=='string'||e.data.length>2097152)return;
+    const cid=current();
+    if(!cid)return;
+    for(const t of pending){
+      if(t.cid!==cid||t.ste)continue;
+      const matches=(t.rid&&e.data.includes(t.rid))||(t.exchange&&e.data.includes(t.exchange))||
+        [...t.ids.keys()].some(id=>e.data.includes(id));
+      if(!matches)continue;
+      function walk(x,d=0){
+        if(!x||d>9)return;
+        if(typeof x==='string'){
+          if(x.length>25 && /server_ste_metadata|model_slug/.test(x))
+            for(const l of x.split('\n'))try{walk(JSON.parse(l.replace(/^data:\s*/,'')),d+1)}catch{}
+          return;
+        }
+        if(typeof x!=='object'||x.conversation_id&&x.conversation_id!==cid)return;
+        if(x.type==='server_ste_metadata'||x.server_ste_metadata||x.message?.author||x.v?.message?.author){event(x,t);return}
+        for(const [k,v] of Object.entries(x))if(!['content','parts','text'].includes(k))walk(v,d+1);
+      }
+      try{walk(JSON.parse(e.data))}catch{}
+    }
+  }
+  if(window.WebSocket){
+    const Native=window.WebSocket;
+    window.WebSocket=new Proxy(Native,{construct(target,args,newTarget){
+      const ws=Reflect.construct(target,args,newTarget);
+      try{if(/(^|\.)chatgpt\.com$|(^|\.)openai\.com$/i.test(new URL(ws.url).hostname))
+        ws.addEventListener('message',socketData)}catch{}
+      return ws;
+    }});
+  }
+  const missing='未记录';
+  function describe(r){
+    const t=r?.turn, a={...r?.saved,...r?.meta}, s=t?.server||{}, q=t?.req||{};
+    const model=a.resolved_model_slug||s.model_slug||a.model_slug;
+    const source=a.resolved_model_slug?'resolved_model_slug':s.model_slug?'server_ste_metadata.model_slug':a.model_slug?'assistant.metadata.model_slug':'';
+    const effort=a.thinking_effort??s.thinking_effort??a.reasoning_effort??s.reasoning_effort;
+    const asked=q.thinking_effort||q.reasoning_effort;
+    const compare=(left,right)=>!left||!right?'无法比较':left===right?'一致':'不同';
+    const label=model||(q.model?'请求 · '+q.model:'未记录');
+    const conflict=new Set([a.resolved_model_slug,s.model_slug,a.model_slug].filter(Boolean)).size>1;
+    const state=conflict?'响应字段有差异':compare(q.model,model);
+    const env=['product_experience','requested_model_experience','harness','runtime_source','did_auto_switch_to_reasoning','chat_work_merge_enabled'];
+    const rows=[
+      ['来源',t?'实时监测':r?'历史消息':'未取得消息元数据'],
+      ['模型对比',state],['强度对比',compare(asked,effort)],
+      ['请求'],['model',q.model],['effort',asked],['action',q.action],
+      ['响应'],['模型编号',model],['effort',effort],['编号来源',source||undefined],
+      ...env.map(k=>[k,Object.hasOwn(s,k)?s[k]:a[k]]),
+      ['原始模型字段'],['resolved_model_slug',a.resolved_model_slug],
+      ['server_ste_metadata.model_slug',s.model_slug],['assistant.metadata.model_slug',a.model_slug]
+    ];
+    return {label,state,rows};
+  }
+  let anchor,panel,style,queued=false,lastRender='';
+  function css(){
+    if(style||!document.head)return;
+    style=document.createElement('style');
+    style.textContent=`
+    button[data-sol-slug] {width:max-content!important;inline-size:max-content!important;min-width:max-content!important;flex:0 0 auto!important;height:28px!important;min-height:0!important;aspect-ratio:auto!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;font:inherit;font-family:inherit;font-size:12px!important;line-height:18px!important;font-weight:400!important;color:var(--color-text-secondary-ghost,var(--app-color-text-secondary,var(--text-secondary,inherit)))!important;background:none;border:0;padding:4px 5px;margin:0 0 0 2px;max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;cursor:pointer;border-radius:6px;opacity:1}
+    [data-sol-slug]:hover,[data-sol-slug][aria-expanded=true]{background:var(--surface-hover,#8882);opacity:1}
+    [data-sol-pop]{font-family:inherit;color:var(--app-color-text-primary,var(--text-primary,CanvasText));background:var(--main-surface-primary,var(--color-token-main-surface-primary,Canvas));font-size:13px;font-weight:400;line-height:1.45;position:fixed;inset:auto;box-sizing:border-box;width:min(372px,calc(100vw - 24px));max-height:min(535px,calc(100dvh - 32px));margin:0;border:1px solid #8884;box-shadow:0 6px 34px #0002;border-radius:16px;padding:0 16px 14px;overflow:auto;overscroll-behavior:contain;z-index:2147483646;user-select:text}
+    [data-sol-pop] .sol-head {position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;font-size:15px;font-weight:600;min-height:42px;background:inherit}
+    [data-sol-pop] button{font:inherit;font-size:19px;line-height:24px;border:0;background:none;color:inherit;cursor:pointer;padding:0 5px}
+    [data-sol-pop] h4 {margin:6px 0 3px;padding:7px 0 2px;border-top:1px solid #8883;font:inherit;font-weight:600}
+    [data-sol-pop] section {display:grid;grid-template-columns:minmax(0,1.16fr) minmax(0,1fr);gap:8px;align-items:start;padding:2px 0;font-size:12px}
+    [data-sol-pop] span{color:var(--color-text-secondary-ghost,var(--app-color-text-secondary,var(--text-secondary,inherit)));overflow-wrap:anywhere}
+    [data-sol-pop] b{font-weight:500;text-align:right;overflow-wrap:anywhere;white-space:normal}
+    [data-sol-pop] .muted{opacity:.64;font-weight:400}
+    [data-sol-pop] .diff{color:light-dark(#994a00,#ffc180)}
+    [data-sol-pop] .sol-foot{font-size:11px;opacity:.73;margin-top:9px;line-height:1.6}
+    `;
+    document.head.append(style);
+  }
+  function el(tag,text){
+    const node=document.createElement(tag);
+    if(text!=null)node.textContent=text;
+    return node;
+  }
+  function close(){
+    anchor?.setAttribute('aria-expanded','false');
+    panel?.remove();panel=anchor=null;lastRender='';
+  }
+  function position(){
+    if(!anchor || !panel)return;
+    const r=anchor.getBoundingClientRect();
+    if(!anchor.isConnected || !r.width || r.top>innerHeight || r.bottom<0){close();return}
+    const below=innerHeight-r.bottom-18,above=r.top-18;
+    panel.style.maxHeight=Math.min(535,Math.max(above,below))+'px';
+    const h=panel.offsetHeight;
+    panel.style.left=Math.max(12,Math.min(innerWidth-panel.offsetWidth-12,r.left))+'px';
+    panel.style.top=Math.max(10,below>=h||below>=above?r.bottom+6:r.top-h-6)+'px';
+  }
+  function show(info){
+    const json=JSON.stringify(info.rows);
+    if(lastRender===json)return;
+    lastRender=json;
+    const scroll=panel.scrollTop;
+    const head=el('div','模型详情'),x=el('button','×');
+    head.className='sol-head';x.type='button';x.setAttribute('aria-label','关闭模型详情');x.onclick=close;head.append(x);
+    panel.replaceChildren(head);
+    let dest=panel;
+    for(const row of info.rows){
+      if(row[0]==='原始模型字段'){
+        dest=el('details');dest.style.cssText='margin-top:7px;font-size:12px';
+        const summary=el('summary',row[0]);summary.style.cursor='pointer';
+        dest.append(summary);dest.ontoggle=position;panel.append(dest);continue;
+      }
+      if(row.length===1){panel.append(el('h4',row[0]));continue}
+      const [k,v]=row,section=el('section'),value=el('b',v===undefined?missing:String(v));
+      if(v===undefined||v===null||v==='无法比较')value.className='muted';
+      if(v==='不同'||v==='响应字段有差异')value.className='diff';
+      section.append(el('span',k),value);dest.append(section);
+    }
+    const foot=el('div','只比较可见字段。未记录的请求不参与判断，编号一致也不能验证底层权重。');
+    foot.className='sol-foot';panel.append(foot);
+    position();
+    if(panel)panel.scrollTop=scroll;
+  }
+  function clicked(e){
+    e.preventDefault();e.stopPropagation();
+    const b=e.currentTarget;
+    if(anchor===b){close();return}
+    close();anchor=b;anchor.setAttribute('aria-expanded','true');
+    panel=el('div');panel.dataset.solPop='';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','模型详情');
+    document.body.append(panel);show(describe(record(b.dataset.solSlug)));
+  }
+  document.addEventListener('pointerdown',e=>{if(panel&&!panel.contains(e.target)&&!anchor.contains(e.target))close()},true);
+  document.addEventListener('keydown',e=>{if(panel&&e.key==='Escape'){e.stopPropagation();const a=anchor;close();a?.focus({preventScroll:true})}},true);
+  window.addEventListener('resize',position);
+  document.addEventListener('scroll',e=>{if(panel&&e.target!==panel)position()},true);
+  function record(id){
+    const r=messages.get(id);
+    if(r?.cid&&current()&&r.cid!==current())return;
+    return r;
+  }
+  function sync(){
+    queued=false;css();
+    if(!document.body)return;
+    const keep=new Set();
+    if(ordinary())for(const more of document.querySelectorAll('button[aria-label="更多操作"],button[aria-label="More actions"],button[aria-label="更多選項"]')){
+      const turn=more.closest('[data-turn-key],article[data-testid^="conversation-turn"],[data-testid^="conversation-turn-"]');
+      if(!turn)continue;
+      const body=turn.querySelector('[data-turn-response="answer"] [data-response-body]')||
+        [...turn.querySelectorAll('[data-response-body],[data-message-author-role="assistant"][data-message-id],[data-dil-message-id]')].pop();
+      const id=body?.dataset.responseBody||body?.dataset.messageId||body?.dataset.dilMessageId;
+      if(!valid(id))continue;
+      let b=more.nextElementSibling;
+      if(!b?.hasAttribute('data-sol-slug')){
+        b=el('button');b.type='button';b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');
+        b.setAttribute('data-markdown-copy','exclude');b.onclick=clicked;
+        more.after(b);
+      }
+      if(b.dataset.solSlug!==id){
+        if(b===anchor)close();
+        b.dataset.solSlug=id;
+      }
+      const info=describe(record(id));
+      if(b.textContent!==info.label){
+        b.textContent=info.label;
+        b.title='查看模型详情';
+      }
+      if(b===anchor)show(info);
+      keep.add(b);
+    }
+    for(const b of document.querySelectorAll('[data-sol-slug]'))if(!keep.has(b))b.remove();
+    if(anchor&&!keep.has(anchor))close();
+  }
+  function queue(){if(!queued){queued=true;requestAnimationFrame(sync)}}
+  new MutationObserver(queue).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-response-body','data-message-id','data-dil-message-id','data-turn-key']});
+  window.addEventListener('popstate',queue);
+  queue();
+})();
 (() => {
   'use strict';
   const original=window.fetch;
